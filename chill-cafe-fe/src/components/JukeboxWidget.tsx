@@ -1,8 +1,11 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import type { JukeboxSong } from '../types';
+import { sendNextMusic, sendOrderMusic, sendSkipMusic } from '../services/socket';
+import type { CafeMusicState, JukeboxSong, ServerSongItem } from '../types';
 
 interface YTPlayerInstance {
-  loadVideoById: (videoId: string) => void;
+  loadVideoById: (
+    videoIdOrOptions: string | { videoId: string; startSeconds?: number },
+  ) => void;
   playVideo: () => void;
   seekTo: (seconds: number, allowSeekAhead: boolean) => void;
   setVolume: (volume: number) => void;
@@ -35,31 +38,37 @@ declare global {
   }
 }
 
-const DEFAULT_CAFE_SONG: JukeboxSong = {
-  id: 'default-lofi-cafe',
-  videoId: 'lTRiuFIWV54',
-  title: '1 A.M Study Session — Nhạc Lofi mặc định của quán',
-  youtubeUrl: 'https://www.youtube.com/watch?v=lTRiuFIWV54',
-  orderedBy: 'Chill Cafe',
-  isDefault: true,
-};
+// [TẠM COMMENT ĐỂ TEST - Bỏ comment lại khi cần phát nhạc Lofi mặc định của quán]
+// const DEFAULT_CAFE_SONG: JukeboxSong = {
+//   id: 'default-lofi-cafe',
+//   videoId: 'lTRiuFIWV54',
+//   title: '1 A.M Study Session — Nhạc Lofi mặc định của quán',
+//   youtubeUrl: 'https://www.youtube.com/watch?v=lTRiuFIWV54',
+//   orderedBy: 'Chill Cafe',
+//   isDefault: true,
+// };
 
-const INITIAL_MOCK_QUEUE: JukeboxSong[] = [
-  {
-    id: 'mock-song-1',
-    videoId: '5qap5aO4i9A',
-    title: 'Lofi Hip Hop Radio — Beats to Relax/Study',
-    youtubeUrl: 'https://www.youtube.com/watch?v=5qap5aO4i9A',
-    orderedBy: 'Minh Anh',
-  },
-  {
-    id: 'mock-song-2',
-    videoId: 'DWcJFNfaw9c',
-    title: 'Cozy Rainy Night Coffee Shop Ambience',
-    youtubeUrl: 'https://youtu.be/DWcJFNfaw9c',
-    orderedBy: 'Quốc Bảo',
-  },
-];
+async function fetchYouTubeTitle(videoId: string): Promise<string> {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 2500);
+  try {
+    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+      `https://www.youtube.com/watch?v=${videoId}`,
+    )}&format=json`;
+    const res = await fetch(oembedUrl, { signal: controller.signal });
+    if (res.ok) {
+      const data = (await res.json()) as { title?: string };
+      if (data.title && data.title.trim()) {
+        return data.title.trim();
+      }
+    }
+  } catch {
+    // Fallback nếu không gọi được oEmbed
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+  return `YouTube Track (${videoId})`;
+}
 
 function extractYouTubeVideoId(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
@@ -96,36 +105,73 @@ function extractYouTubeVideoId(rawUrl: string): string | null {
   return null;
 }
 
-interface JukeboxWidgetProps {
-  currentUserName: string;
+function getElapsedSeconds(startedAt: number | null | undefined): number {
+  if (!startedAt) return 0;
+  return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
 }
 
-export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
-  const [queue, setQueue] = useState<JukeboxSong[]>(INITIAL_MOCK_QUEUE);
+interface JukeboxWidgetProps {
+  currentUserName: string;
+  currentUsername: string;
+  musicState: CafeMusicState;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
+}
+
+export default function JukeboxWidget({
+  currentUserName,
+  currentUsername,
+  musicState,
+  externalError,
+  onClearExternalError,
+}: JukeboxWidgetProps) {
   const [youtubeInput, setYoutubeInput] = useState('');
+  const [isOrdering, setIsOrdering] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
+  const [skipToast, setSkipToast] = useState<string | null>(null);
   const [volume, setVolume] = useState(45);
   const [isMuted, setIsMuted] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const [ytApiReady, setYtApiReady] = useState(() => Boolean(window.YT?.Player));
   const [isPlayerReady, setIsPlayerReady] = useState(false);
 
   const playerContainerId = useId().replace(/:/g, '_');
   const bodyId = useId();
   const playerRef = useRef<YTPlayerInstance | null>(null);
-  const loadedVideoIdRef = useRef<string | null>(null);
+  const loadedSongKeyRef = useRef<string | null>(null);
 
-  const currentSong: JukeboxSong = queue.length > 0 ? queue[0] : DEFAULT_CAFE_SONG;
-  const upcomingQueue: JukeboxSong[] = queue.length > 1 ? queue.slice(1) : [];
+  const serverCurrentSong: ServerSongItem | null = musicState.currentSong;
+  const upcomingQueue: ServerSongItem[] = musicState.queue ?? [];
 
-  const currentSongRef = useRef<JukeboxSong>(currentSong);
+  const activeDisplaySong: JukeboxSong | null = serverCurrentSong
+    ? {
+        id: serverCurrentSong.songId,
+        videoId: serverCurrentSong.videoId,
+        title: serverCurrentSong.title,
+        youtubeUrl: `https://www.youtube.com/watch?v=${serverCurrentSong.videoId}`,
+        orderedBy: serverCurrentSong.orderedBy,
+        isDefault: false,
+      }
+    : null;
 
-  /**
-   * [API / WEBSOCKET HOOK - ORDER NHẠC]
-   * Sau này thay phần mock state bên dưới bằng:
-   * - REST API: POST http://localhost:8080/api/jukebox/order với { youtubeUrl, videoId }
-   * - Hoặc WebSocket STOMP: stompClient.publish({ destination: '/app/jukebox.order', body: ... })
-   */
-  const handleOrderSong = (youtubeUrl: string) => {
+  const activeSongKey = serverCurrentSong ? serverCurrentSong.songId : 'empty';
+  const serverCurrentSongRef = useRef<ServerSongItem | null>(serverCurrentSong);
+
+  // Hiển thị thông báo lỗi từ server (/user/queue/errors) nếu có
+  useEffect(() => {
+    if (!externalError) return;
+    setSkipToast(externalError);
+    onClearExternalError?.();
+  }, [externalError, onClearExternalError]);
+
+  // Tự động ẩn toast sau 4 giây
+  useEffect(() => {
+    if (!skipToast) return;
+    const timer = window.setTimeout(() => setSkipToast(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [skipToast]);
+
+  const handleOrderSong = async (youtubeUrl: string) => {
     const videoId = extractYouTubeVideoId(youtubeUrl);
     if (!videoId) {
       setOrderError('Link YouTube không hợp lệ (hỗ trợ youtube.com/watch?v=... hoặc youtu.be/...).');
@@ -133,26 +179,35 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
     }
 
     setOrderError(null);
-    const newSong: JukeboxSong = {
-      id: `song-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      videoId,
-      title: `YouTube Track (${videoId})`,
-      youtubeUrl: youtubeUrl.trim(),
-      orderedBy: currentUserName,
-    };
-
-    setQueue((prev) => [...prev, newSong]);
-    setYoutubeInput('');
+    setIsOrdering(true);
+    try {
+      const title = await fetchYouTubeTitle(videoId);
+      const sent = sendOrderMusic(videoId, title);
+      if (!sent) {
+        setOrderError('Chưa kết nối được WebSocket tới quán cafe. Vui lòng thử lại.');
+        return;
+      }
+      setYoutubeInput('');
+    } finally {
+      setIsOrdering(false);
+    }
   };
 
-  /**
-   * [API / WEBSOCKET HOOK - CHUYỂN BÀI KHI PHÁT XONG]
-   * Sau này thay phần mock state bên dưới bằng:
-   * - REST API: POST http://localhost:8080/api/jukebox/next hoặc DELETE /api/jukebox/{currentSongId}
-   * - Hoặc WebSocket STOMP: stompClient.publish({ destination: '/app/jukebox.ended', body: ... })
-   */
-  const handleSongEnded = (currentSongId: string) => {
-    if (currentSongId === DEFAULT_CAFE_SONG.id) {
+  const handleSkipSong = () => {
+    if (!serverCurrentSong) return;
+
+    if (serverCurrentSong.orderedByUsername !== currentUsername) {
+      setSkipToast('Hiện không phải bài bạn order nên không được qua bài');
+      return;
+    }
+
+    setSkipToast(null);
+    sendSkipMusic(serverCurrentSong.songId);
+  };
+
+  const handleSongEnded = () => {
+    const current = serverCurrentSongRef.current;
+    if (!current) {
       if (playerRef.current) {
         playerRef.current.seekTo(0, true);
         playerRef.current.playVideo();
@@ -160,89 +215,111 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
       return;
     }
 
-    setQueue((prev) => prev.filter((song, index) => !(index === 0 && song.id === currentSongId)));
+    sendNextMusic(current.songId);
   };
 
   const handleSongEndedRef = useRef(handleSongEnded);
 
   useEffect(() => {
-    currentSongRef.current = currentSong;
+    serverCurrentSongRef.current = serverCurrentSong;
     handleSongEndedRef.current = handleSongEnded;
   });
 
-  // Khởi tạo YouTube IFrame API
+  // Tải YouTube IFrame API một lần duy nhất
   useEffect(() => {
-    let isUnmounted = false;
+    if (window.YT?.Player) {
+      setYtApiReady(true);
+      return;
+    }
 
-    const createPlayer = () => {
-      if (isUnmounted || !window.YT?.Player || playerRef.current) return;
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      'script[src="https://www.youtube.com/iframe_api"]',
+    );
+    if (!existingScript) {
+      const script = document.createElement('script');
+      script.src = 'https://www.youtube.com/iframe_api';
+      script.async = true;
+      document.body.appendChild(script);
+    }
 
-      const initialVideoId = currentSongRef.current.videoId;
-      loadedVideoIdRef.current = initialVideoId;
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (prevReady) prevReady();
+      setYtApiReady(true);
+    };
+  }, []);
 
+  // Dọn dẹp player khi unmount
+  useEffect(() => {
+    return () => {
+      if (playerRef.current) {
+        playerRef.current.destroy();
+        playerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Khởi tạo hoặc chuyển bài trên YouTube IFrame khi có bài hát từ server
+  useEffect(() => {
+    if (!ytApiReady || !window.YT?.Player) return;
+
+    if (!serverCurrentSong) {
+      if (playerRef.current) {
+        playerRef.current.destroy();
+        playerRef.current = null;
+        setIsPlayerReady(false);
+        loadedSongKeyRef.current = null;
+      }
+      return;
+    }
+
+    const elapsedSeconds = getElapsedSeconds(serverCurrentSong.startedAt);
+
+    if (!playerRef.current) {
+      loadedSongKeyRef.current = serverCurrentSong.songId;
       playerRef.current = new window.YT.Player(playerContainerId, {
-        videoId: initialVideoId,
+        videoId: serverCurrentSong.videoId,
         playerVars: {
-          autoplay: 0,
+          autoplay: 1,
+          start: elapsedSeconds,
           controls: 1,
           modestbranding: 1,
           rel: 0,
           playsinline: 1,
         },
         events: {
-          onReady: () => {
-            if (isUnmounted) return;
+          onReady: (event) => {
             setIsPlayerReady(true);
+            const current = serverCurrentSongRef.current;
+            if (current && current.startedAt) {
+              const elapsed = getElapsedSeconds(current.startedAt);
+              if (elapsed > 0) {
+                event.target.seekTo(elapsed, true);
+              }
+              event.target.playVideo();
+            }
           },
           onStateChange: (event) => {
             const endedCode = window.YT?.PlayerState?.ENDED ?? 0;
             if (event.data === endedCode) {
-              handleSongEndedRef.current(currentSongRef.current.id);
+              handleSongEndedRef.current();
             }
           },
         },
       });
-    };
-
-    if (window.YT?.Player) {
-      createPlayer();
-    } else {
-      const existingScript = document.querySelector<HTMLScriptElement>(
-        'script[src="https://www.youtube.com/iframe_api"]',
-      );
-      if (!existingScript) {
-        const script = document.createElement('script');
-        script.src = 'https://www.youtube.com/iframe_api';
-        script.async = true;
-        document.body.appendChild(script);
-      }
-
-      const prevReady = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => {
-        if (prevReady) prevReady();
-        createPlayer();
-      };
+      return;
     }
 
-    return () => {
-      isUnmounted = true;
-      if (playerRef.current) {
-        playerRef.current.destroy();
-        playerRef.current = null;
-      }
-    };
-  }, [playerContainerId]);
+    if (isPlayerReady && loadedSongKeyRef.current !== serverCurrentSong.songId) {
+      loadedSongKeyRef.current = serverCurrentSong.songId;
+      playerRef.current.loadVideoById({
+        videoId: serverCurrentSong.videoId,
+        startSeconds: elapsedSeconds,
+      });
+    }
+  }, [ytApiReady, activeSongKey, serverCurrentSong, isPlayerReady, playerContainerId]);
 
-  // Tự động phát bài mới khi currentSong.videoId thay đổi
-  useEffect(() => {
-    if (!isPlayerReady || !playerRef.current) return;
-    if (loadedVideoIdRef.current === currentSong.videoId) return;
-
-    loadedVideoIdRef.current = currentSong.videoId;
-    playerRef.current.loadVideoById(currentSong.videoId);
-  }, [currentSong.videoId, isPlayerReady]);
-
-  // Đồng bộ âm lượng & mute cá nhân
+  // Đồng bộ âm lượng & mute cá nhân độc lập trên từng máy
   useEffect(() => {
     if (!isPlayerReady || !playerRef.current) return;
     playerRef.current.setVolume(volume);
@@ -255,7 +332,7 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
 
   const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    handleOrderSong(youtubeInput);
+    void handleOrderSong(youtubeInput);
   };
 
   return (
@@ -269,7 +346,7 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
           <span aria-hidden="true">📻</span>
           <h2 className="text-sm font-bold text-amber-200 truncate">Quầy Order Nhạc</h2>
           <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 font-medium shrink-0">
-            {queue.length} trong hàng chờ
+            {upcomingQueue.length} chờ
           </span>
         </div>
         <button
@@ -285,6 +362,24 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
 
       {/* Body (giữ player trong DOM khi thu gọn bằng hidden để không mất nhạc đang phát) */}
       <div id={bodyId} className={isCollapsed ? 'hidden' : 'p-3.5 space-y-3'}>
+        {/* Toast cảnh báo phân quyền Skip */}
+        {skipToast && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 rounded-xl bg-amber-950/90 border border-amber-500/50 px-3 py-2 text-[11px] text-amber-200 shadow-lg"
+          >
+            <span>⚠️ {skipToast}</span>
+            <button
+              type="button"
+              onClick={() => setSkipToast(null)}
+              className="text-amber-400 hover:text-amber-200 font-bold cursor-pointer shrink-0"
+              aria-label="Đóng thông báo"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* Form Order Nhạc */}
         <form onSubmit={handleSubmit} className="space-y-1.5">
           <label htmlFor="jukebox-youtube-url" className="sr-only">
@@ -302,14 +397,15 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
               }}
-              placeholder="Dán link YouTube hoặc youtu.be/..."
+              placeholder={`Order với tên ${currentUserName}...`}
               className="flex-1 min-w-0 rounded-xl border border-amber-900/60 bg-[#140e0b] px-3 py-2 text-xs text-amber-50 placeholder:text-stone-500 focus-visible:outline-2 focus-visible:outline-amber-400"
             />
             <button
               type="submit"
-              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition cursor-pointer shrink-0"
+              disabled={isOrdering}
+              className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-stone-950 font-bold text-xs transition cursor-pointer shrink-0"
             >
-              Order nhạc
+              {isOrdering ? 'Đang gửi...' : 'Order nhạc'}
             </button>
           </div>
           {orderError && (
@@ -325,34 +421,40 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
             <div id={playerContainerId} className="w-full h-full" />
           </div>
 
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                <span className="text-[10px] uppercase tracking-wider text-amber-300 font-semibold">
-                  {currentSong.isDefault ? 'Nhạc mặc định quán' : 'Đang phát'}
-                </span>
+          {activeDisplaySong ? (
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <span className="text-[10px] uppercase tracking-wider text-amber-300 font-semibold">
+                    {activeDisplaySong.isDefault ? 'Nhạc mặc định quán' : 'Đang phát chung'}
+                  </span>
+                </div>
+                <p className="text-xs font-bold text-amber-50 truncate mt-0.5" title={activeDisplaySong.title}>
+                  {activeDisplaySong.title}
+                </p>
+                <p className="text-[10px] text-stone-400 truncate">
+                  Order bởi: <span className="text-amber-200/90">{activeDisplaySong.orderedBy}</span> • ID:{' '}
+                  <code>{activeDisplaySong.videoId}</code>
+                </p>
               </div>
-              <p className="text-xs font-bold text-amber-50 truncate mt-0.5" title={currentSong.title}>
-                {currentSong.title}
-              </p>
-              <p className="text-[10px] text-stone-400 truncate">
-                Order bởi: <span className="text-amber-200/90">{currentSong.orderedBy}</span> • ID:{' '}
-                <code>{currentSong.videoId}</code>
-              </p>
-            </div>
 
-            {!currentSong.isDefault && (
-              <button
-                type="button"
-                onClick={() => handleSongEnded(currentSong.id)}
-                title="Giả lập sự kiện onEnd để chuyển bài kế tiếp"
-                className="px-2 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 text-[10px] text-stone-200 font-medium cursor-pointer shrink-0"
-              >
-                Qua bài →
-              </button>
-            )}
-          </div>
+              {!activeDisplaySong.isDefault && (
+                <button
+                  type="button"
+                  onClick={handleSkipSong}
+                  title="Chỉ người order bài này mới có quyền qua bài"
+                  className="px-2.5 py-1 rounded-lg bg-stone-800 hover:bg-stone-700 text-[10px] text-amber-200 font-semibold border border-amber-800/40 cursor-pointer shrink-0"
+                >
+                  Qua bài →
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="text-[11px] text-stone-400 py-1 text-center">
+              Chưa có bài nào đang phát — dán link YouTube để order nhé!
+            </div>
+          )}
 
           {/* Âm lượng & Nút Bật/Tắt tiếng cá nhân */}
           <div className="flex items-center gap-2 pt-1 border-t border-amber-950/80">
@@ -406,7 +508,7 @@ export default function JukeboxWidget({ currentUserName }: JukeboxWidgetProps) {
             ) : (
               upcomingQueue.map((song, idx) => (
                 <li
-                  key={song.id}
+                  key={song.songId}
                   className="flex items-center gap-2.5 rounded-xl bg-[#160f0c]/80 border border-amber-950/70 px-2.5 py-1.5"
                 >
                   <span className="text-[10px] font-bold text-amber-400 tabular-nums w-4 shrink-0">

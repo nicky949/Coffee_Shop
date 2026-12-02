@@ -6,11 +6,19 @@ import {
   createTodo,
   deleteTodo,
   extractApiErrorMessage,
+  getCafeMusicState,
+  getCafeSeats,
   getSessionStats,
   getTodos,
   updateTodo,
 } from '../api/cafeApi';
-import type { SessionStats, TodoItem, UserProfile } from '../types';
+import {
+  connectCafeSocket,
+  disconnectCafeSocket,
+  sendSelectSeat,
+  sendUpdateStatus,
+} from '../services/socket';
+import type { CafeMusicState, SeatOccupant, SeatStatus, SessionStats, TodoItem, UserProfile } from '../types';
 import JukeboxWidget from './JukeboxWidget';
 const SHEET_PATH = '/assets/CozyCafe-SpriteSheet.png';
 const SHEET_W = 608;
@@ -346,6 +354,22 @@ interface SeatedUser {
   username: string;
   displayName: string;
   avatarId: string;
+  status?: SeatStatus;
+}
+
+function mapSeatsFromServer(serverSeats: Record<string, SeatOccupant>): Record<string, SeatedUser> {
+  const mapped: Record<string, SeatedUser> = {};
+  for (const [key, occupant] of Object.entries(serverSeats)) {
+    const seatKey = key.startsWith('seat-') ? key : `seat-${key}`;
+    mapped[seatKey] = {
+      userId: occupant.userId,
+      username: occupant.username,
+      displayName: occupant.displayName,
+      avatarId: occupant.avatarId,
+      status: occupant.status,
+    };
+  }
+  return mapped;
 }
 
 const EMPTY_STATS: SessionStats = {
@@ -365,6 +389,46 @@ function formatTimer(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+interface StoredPomodoroState {
+  isRunning: boolean;
+  endTime?: number;
+  secondsLeft?: number;
+}
+
+function getPomodoroStorageKey(username: string): string {
+  return `chill_cafe_pomodoro_${username}`;
+}
+
+function loadPomodoroState(storageKey: string): { secondsLeft: number; isRunning: boolean } {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) {
+      return { secondsLeft: POMODORO_SECONDS, isRunning: false };
+    }
+    const parsed = JSON.parse(raw) as StoredPomodoroState;
+    if (parsed.isRunning && typeof parsed.endTime === 'number') {
+      if (parsed.endTime > Date.now()) {
+        const remaining = Math.ceil((parsed.endTime - Date.now()) / 1000);
+        return {
+          secondsLeft: Math.min(POMODORO_SECONDS, Math.max(1, remaining)),
+          isRunning: true,
+        };
+      }
+      localStorage.removeItem(storageKey);
+      return { secondsLeft: POMODORO_SECONDS, isRunning: false };
+    }
+    if (!parsed.isRunning && typeof parsed.secondsLeft === 'number' && parsed.secondsLeft > 0) {
+      return {
+        secondsLeft: Math.min(POMODORO_SECONDS, parsed.secondsLeft),
+        isRunning: false,
+      };
+    }
+  } catch {
+    localStorage.removeItem(storageKey);
+  }
+  return { secondsLeft: POMODORO_SECONDS, isRunning: false };
+}
+
 export default function CafeRoom({
   currentUser = {
     id: 1,
@@ -375,9 +439,12 @@ export default function CafeRoom({
   },
   onLogout,
 }: CafeRoomProps) {
-  // --- Cafe Seat State ---
+  // --- Cafe Seat & Music State ---
   const [occupiedSeats, setOccupiedSeats] = useState<Record<string, SeatedUser>>({});
   const [showMarkers, setShowMarkers] = useState(false);
+  const [isSocketConnected, setIsSocketConnected] = useState(false);
+  const [musicState, setMusicState] = useState<CafeMusicState>({ currentSong: null, queue: [] });
+  const [musicError, setMusicError] = useState<string | null>(null);
 
   // --- Widget 1 (Top-Left): To-do List State ---
   const [todos, setTodos] = useState<TodoItem[]>([]);
@@ -387,12 +454,77 @@ export default function CafeRoom({
   const todoListId = useId();
 
   // --- Widget 2 (Top-Right): Pomodoro & Stats State ---
-  const [secondsLeft, setSecondsLeft] = useState(POMODORO_SECONDS);
-  const [isRunning, setIsRunning] = useState(false);
+  const pomoStorageKey = getPomodoroStorageKey(currentUser.username);
+  const [initialPomo] = useState(() => loadPomodoroState(pomoStorageKey));
+  const [secondsLeft, setSecondsLeft] = useState(initialPomo.secondsLeft);
+  const [isRunning, setIsRunning] = useState(initialPomo.isRunning);
+  const isRunningRef = React.useRef(isRunning);
+  isRunningRef.current = isRunning;
   const [stats, setStats] = useState<SessionStats>(EMPTY_STATS);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [pomoCollapsed, setPomoCollapsed] = useState(false);
   const pomoBodyId = useId();
+
+  // Tải danh sách ghế, nhạc ban đầu và kết nối WebSocket real-time
+  useEffect(() => {
+    let active = true;
+
+    getCafeSeats()
+      .then((data) => {
+        if (active) {
+          setOccupiedSeats(mapSeatsFromServer(data));
+        }
+      })
+      .catch(() => {
+        // Bỏ qua nếu backend chưa sẵn sàng
+      });
+
+    getCafeMusicState()
+      .then((data) => {
+        if (active) {
+          setMusicState(data);
+        }
+      })
+      .catch(() => {
+        // Bỏ qua nếu backend chưa sẵn sàng
+      });
+
+    const token = currentUser.token || localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+    if (token && token !== 'mock-token') {
+      connectCafeSocket(
+        token,
+        (serverSeats) => {
+          if (active) {
+            setOccupiedSeats(mapSeatsFromServer(serverSeats));
+          }
+        },
+        (connected) => {
+          if (active) {
+            setIsSocketConnected(connected);
+            if (connected && isRunningRef.current) {
+              sendUpdateStatus('FOCUSING');
+            }
+          }
+        },
+        (nextMusicState) => {
+          if (active) {
+            setMusicState(nextMusicState);
+          }
+        },
+        (errMsg) => {
+          if (active) {
+            setMusicError(errMsg);
+          }
+        },
+      );
+    }
+
+    return () => {
+      active = false;
+      disconnectCafeSocket();
+      setIsSocketConnected(false);
+    };
+  }, [currentUser.token]);
 
   // Tải danh sách To-do từ Backend khi mới mở trang
   useEffect(() => {
@@ -435,6 +567,8 @@ export default function CafeRoom({
 
   // Gọi POST /api/sessions khi đồng hồ về 00:00
   const handleCompleteSession = async () => {
+    localStorage.removeItem(pomoStorageKey);
+    sendUpdateStatus('BREAK');
     try {
       await createStudySession(25);
       const updatedStats = await getSessionStats();
@@ -468,37 +602,43 @@ export default function CafeRoom({
 
   // --- Seat Handlers ---
   const toggleSeat = (seatId: string) => {
-    setOccupiedSeats((prev) => {
-      const occupantAtTarget = prev[seatId];
+    const occupantAtTarget = occupiedSeats[seatId];
+    // Nếu ghế đã có người khác ngồi thì không cho ngồi đè
+    if (occupantAtTarget && occupantAtTarget.userId !== currentUser.id) {
+      return;
+    }
 
-      // Nếu ghế đã có người khác ngồi thì không cho ngồi đè
-      if (occupantAtTarget && occupantAtTarget.userId !== currentUser.id) {
+    const numericSeatId = Number(seatId.replace('seat-', ''));
+    if (sendSelectSeat(numericSeatId)) {
+      return;
+    }
+
+    // Fallback cục bộ nếu WebSocket chưa kết nối
+    setOccupiedSeats((prev) => {
+      const target = prev[seatId];
+      if (target && target.userId !== currentUser.id) {
         return prev;
       }
 
       const next: Record<string, SeatedUser> = { ...prev };
-
-      // Nếu bấm lại đúng ghế mình đang ngồi -> đứng dậy
-      if (occupantAtTarget && occupantAtTarget.userId === currentUser.id) {
+      if (target && target.userId === currentUser.id) {
         delete next[seatId];
         return next;
       }
 
-      // Xóa tài khoản hiện tại khỏi ghế cũ (nếu đang ngồi ở ghế khác)
       for (const [existingSeatId, occupant] of Object.entries(next)) {
         if (occupant.userId === currentUser.id) {
           delete next[existingSeatId];
         }
       }
 
-      // Gán đúng thông tin avatarId và displayName của tài khoản đang đăng nhập
       next[seatId] = {
         userId: currentUser.id,
         username: currentUser.username,
         displayName: currentUser.displayName,
         avatarId: currentUser.avatarId,
+        status: isRunning ? 'FOCUSING' : 'IDLE',
       };
-
       return next;
     });
   };
@@ -545,21 +685,36 @@ export default function CafeRoom({
   // --- Pomodoro Handlers ---
   const handleStartPomodoro = () => {
     setSessionNotice(null);
+    const endTime = Date.now() + secondsLeft * 1000;
+    localStorage.setItem(
+      pomoStorageKey,
+      JSON.stringify({ isRunning: true, endTime, secondsLeft } satisfies StoredPomodoroState),
+    );
     setIsRunning(true);
+    sendUpdateStatus('FOCUSING');
   };
 
   const handlePausePomodoro = () => {
+    localStorage.setItem(
+      pomoStorageKey,
+      JSON.stringify({ isRunning: false, secondsLeft } satisfies StoredPomodoroState),
+    );
     setIsRunning(false);
+    sendUpdateStatus('BREAK');
   };
 
   const handleResetPomodoro = () => {
+    localStorage.removeItem(pomoStorageKey);
     setIsRunning(false);
     setSecondsLeft(POMODORO_SECONDS);
     setSessionNotice(null);
+    sendUpdateStatus('IDLE');
   };
 
   // --- Logout Handler ---
   const handleLogout = () => {
+    disconnectCafeSocket();
+    localStorage.removeItem(pomoStorageKey);
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(USER_STORAGE_KEY);
     if (onLogout) {
@@ -585,8 +740,20 @@ export default function CafeRoom({
               <span aria-hidden="true">☕</span>
               <span>Chill Cafe — Phòng Học Cozy Lofi</span>
             </h1>
-            <p className="text-xs text-stone-400">
-              Click vào ghế trống để chọn chỗ ngồi ({occupiedCount}/{CAFE_SEATS.length} ghế đang có khách).
+            <p className="text-xs text-stone-400 flex items-center gap-2">
+              <span>
+                Click vào ghế trống để chọn chỗ ngồi ({occupiedCount}/{CAFE_SEATS.length} ghế đang có khách).
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                  isSocketConnected
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-stone-800 text-stone-400 border border-stone-700'
+                }`}
+              >
+                <span aria-hidden="true">{isSocketConnected ? '●' : '○'}</span>
+                {isSocketConnected ? 'Realtime' : 'Offline'}
+              </span>
             </p>
           </div>
           <button
@@ -725,8 +892,14 @@ export default function CafeRoom({
                   transform: 'translate(-50%, -62%)',
                 }}
               >
-                <span className="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-stone-950/80 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 border border-amber-500/30">
-                  {occupant.displayName}
+                <span className="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-stone-950/85 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200 border border-amber-500/30 flex items-center gap-1">
+                  <span>{occupant.displayName}</span>
+                  {occupant.status === 'FOCUSING' && (
+                    <span title="Đang tập trung" className="text-emerald-400">🔥</span>
+                  )}
+                  {occupant.status === 'BREAK' && (
+                    <span title="Đang nghỉ" className="text-sky-300">☕</span>
+                  )}
                 </span>
                 <img
                   src={avatarSrc}
@@ -982,7 +1155,13 @@ export default function CafeRoom({
         </aside>
 
         {/* 3. GÓC DƯỚI BÊN TRÁI — QUẦY ORDER NHẠC YOUTUBE (JUKEBOX QUEUE) */}
-        <JukeboxWidget currentUserName={currentUser.displayName} />
+        <JukeboxWidget
+          currentUserName={currentUser.displayName}
+          currentUsername={currentUser.username}
+          musicState={musicState}
+          externalError={musicError}
+          onClearExternalError={() => setMusicError(null)}
+        />
 
         {/* 4. GÓC DƯỚI BÊN PHẢI — THÔNG TIN & NÚT ĐĂNG XUẤT */}
         <aside

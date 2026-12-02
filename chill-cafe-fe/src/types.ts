@@ -29,3 +29,28 @@ export interface JukeboxSong {
   orderedBy: string;
   isDefault?: boolean;
 }
+
+export type SeatStatus = 'IDLE' | 'FOCUSING' | 'BREAK';
+
+export interface SeatOccupant {
+  seatId: number;
+  userId: number;
+  username: string;
+  displayName: string;
+  avatarId: string;
+  status: SeatStatus;
+}
+
+export interface ServerSongItem {
+  songId: string;
+  videoId: string;
+  title: string;
+  orderedBy: string;
+  orderedByUsername: string;
+  startedAt: number | null;
+}
+
+export interface CafeMusicState {
+  currentSong: ServerSongItem | null;
+  queue: ServerSongItem[];
+}

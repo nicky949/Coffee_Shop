@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { AvatarId, SessionStats, TodoItem, UserProfile } from '../types';
+import type { AvatarId, CafeMusicState, SeatOccupant, SessionStats, TodoItem, UserProfile } from '../types';
 
 export const TOKEN_STORAGE_KEY = 'chill_cafe_token';
 export const USER_STORAGE_KEY = 'chill_cafe_user';
@@ -100,5 +100,15 @@ export async function createStudySession(durationMinutes: number): Promise<void>
 
 export async function getSessionStats(): Promise<SessionStats> {
   const res = await apiClient.get<SessionStats>('/sessions/stats');
+  return res.data;
+}
+
+export async function getCafeSeats(): Promise<Record<string, SeatOccupant>> {
+  const res = await apiClient.get<Record<string, SeatOccupant>>('/cafe/seats');
+  return res.data;
+}
+
+export async function getCafeMusicState(): Promise<CafeMusicState> {
+  const res = await apiClient.get<CafeMusicState>('/cafe/music');
   return res.data;
 }
