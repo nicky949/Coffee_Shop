@@ -2,7 +2,7 @@ import { Client } from '@stomp/stompjs';
 import SockJS from 'sockjs-client';
 import type { CafeMusicState, SeatOccupant, SeatStatus } from '../types';
 
-const WS_ENDPOINT = 'http://localhost:8080/ws-cafe';
+const WS_ENDPOINT = '/ws-cafe';
 const TOPIC_CAFE_SEATS = '/topic/cafe-seats';
 const TOPIC_CAFE_MUSIC = '/topic/cafe-music';
 const USER_QUEUE_ERRORS = '/user/queue/errors';

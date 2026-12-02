@@ -30,7 +30,7 @@ CREATE TABLE `study_sessions` (
   PRIMARY KEY (`id`),
   KEY `fk_sessions_user` (`user_id`),
   CONSTRAINT `fk_sessions_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -39,6 +39,7 @@ CREATE TABLE `study_sessions` (
 
 LOCK TABLES `study_sessions` WRITE;
 /*!40000 ALTER TABLE `study_sessions` DISABLE KEYS */;
+INSERT INTO `study_sessions` VALUES (1,2,250,'2026-11-29 03:56:37');
 /*!40000 ALTER TABLE `study_sessions` ENABLE KEYS */;
 UNLOCK TABLES;
 
@@ -58,7 +59,7 @@ CREATE TABLE `todos` (
   PRIMARY KEY (`id`),
   KEY `fk_todos_user` (`user_id`),
   CONSTRAINT `fk_todos_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=7 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -85,7 +86,7 @@ CREATE TABLE `users` (
   `avatar_id` varchar(50) NOT NULL DEFAULT 'avatar_1',
   PRIMARY KEY (`id`),
   UNIQUE KEY `username` (`username`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+) ENGINE=InnoDB AUTO_INCREMENT=6 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
@@ -94,6 +95,7 @@ CREATE TABLE `users` (
 
 LOCK TABLES `users` WRITE;
 /*!40000 ALTER TABLE `users` DISABLE KEYS */;
+INSERT INTO `users` VALUES (1,'cuong','$2a$10$mRtbv6eNJo7aNnC68m/GhepYo544EbdWCJz9AHpm/XAVC5DHMUOxC','nicky','avatar_1'),(2,'user','$2a$10$.vo.0qJhULorjGQQ1bFJDOAFLHH9ugXPz52ouTgYfTSQ6ZrWDXTm6','user','avatar_2'),(3,'user2','$2a$10$6g2/XM8lnEGyq3.mn05sfeiZ/ElzlSsNb6RWr6DlUELI/elALqvHa','user2','avatar_3'),(4,'user3','$2a$10$9PjefIVZ3Yi5/iw6u.9pweERab7g0dXsaq7ENoWlwliRzO7lPVcHW','user3','avatar_2'),(5,'avatar1','$2a$10$2Xt2kNsKLWyGzAVuqTfqY.EsWHFC3GmugnPMyxdtApCiui6jl4sUC','avatar1','avatar_1');
 /*!40000 ALTER TABLE `users` ENABLE KEYS */;
 UNLOCK TABLES;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
@@ -106,4 +108,4 @@ UNLOCK TABLES;
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-11-26 20:02:30
+-- Dump completed on 2026-12-02 15:28:24

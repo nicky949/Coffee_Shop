@@ -1,0 +1,13 @@
+# Dependencies and build outputs (rebuilt inside Docker)
+**/node_modules
+**/target
+**/dist
+.git
+.github
+
+# Raw design assets not needed in runtime container (web assets are in chill-cafe-fe/public)
+assets
+
+# Docs and SQL scripts
+*.md
+*.sql

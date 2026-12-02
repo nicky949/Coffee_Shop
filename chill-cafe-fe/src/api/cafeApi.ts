@@ -4,7 +4,7 @@ import type { AvatarId, CafeMusicState, SeatOccupant, SessionStats, TodoItem, Us
 export const TOKEN_STORAGE_KEY = 'chill_cafe_token';
 export const USER_STORAGE_KEY = 'chill_cafe_user';
 
-const API_BASE_URL = 'http://localhost:8080/api';
+const API_BASE_URL = '/api';
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -41,7 +41,7 @@ export function extractApiErrorMessage(error: unknown, fallback: string): string
       }
     }
     if (!error.response) {
-      return 'Không thể kết nối tới máy chủ (http://localhost:8080). Hãy kiểm tra Backend đã chạy chưa.';
+      return 'Không thể kết nối tới máy chủ. Hãy kiểm tra Backend đã chạy chưa.';
     }
   }
   return fallback;

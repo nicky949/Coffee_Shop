@@ -14,9 +14,8 @@ public class CorsConfig {
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration config = new CorsConfiguration();
 
-        // Thay bằng URL frontend của bạn (VD: Vite 5173, CRA/Next 3000)
-        config.setAllowedOrigins(List.of(
-                "http://localhost:5173"));
+        // Cho phép truy cập từ localhost khi dev và từ domain deploy thực tế
+        config.setAllowedOriginPatterns(List.of("*"));
 
         // Các HTTP method cho phép (bắt buộc có OPTIONS cho preflight)
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
